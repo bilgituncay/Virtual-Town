@@ -73,6 +73,27 @@ class Memory:
     def __str__(self):
         return f"[T:{self.timestamp}] {self.description}"
     
+@dataclass
+class PersistentMemory:
+    timestamp: int
+    description: str
+    location: str
+    agents_involved: List[int] = field(default_factory=list)
+    emotional_impact: float = 0.0
+    memory_type: str = "general" # Social, energy, entertainment, trauma, joy
+
+    def __str__(self):
+        emotion = "neutral"
+        if self.emotional_impact > 30:
+            emotion = "very positive"
+        elif self.emotional_impact > 10:
+            emotion = "positive"
+        elif self.emotional_impact < -30:
+            emotion = "traumatic"
+        elif self.emotional_impact < -10:
+            emotion = "negative"
+        return f"[T:{self.timestamp}] {self.description} ({emotion})"
+    
 class Agent:
     def __init__(self, agent_id: int, name: str, personality: Personality):
         self.id = agent_id
@@ -85,11 +106,17 @@ class Agent:
         # Stats
         self.energy: float = random.randint(70, 100)
         self.social: float = random.randint(40, 70)
+        self.entertainment: float = random.randint(40, 70)
         self.mood: Mood = Mood.NEUTRAL
 
         # Memory and relationships
         self.memories: List[Memory] = []
+        self.persistent_memories: List[PersistentMemory] = []
         self.relationships: Dict[int, Relationship] = {}
+
+        # Preferences shaped by persistent memories
+        self.location_preferences: Dict[str, float] = {} # Location Id and preference value
+        self.agent_affinities: Dict[int, float] = {}     # Agent Id and affinity (beyond relationship)
 
     def add_memory(self, timestamp: int, description: str, location: str, agents_involved: List[int] = None):
         # Add a memory to the agent's memory list.
@@ -114,16 +141,55 @@ class Agent:
     def update_mood(self):
         if self.energy < 30:
             self.mood = Mood.TIRED
-        elif self.social > 70:
-            self.mood = Mood.HAPPY
+        elif self.entertainment < 30:
+            self.mood = Mood.LONELY # BORED
         elif self.social < 30:
             self.mood = Mood.LONELY
+        elif self.social > 70 and self.entertainment > 60:
+            self.mood = Mood.HAPPY
         else:
             self.mood = Mood.CONTENT
     
     def get_recent_memories(self, count: int = 10) -> List[Memory]:
         return self.memories[-count:] if self.memories else []
     
+    def create_persistent_memory(self, timestamp: int, description: str, location: str, agents_involved: List[int],
+                                 emotional_impact: float, memory_type: str = "general"):
+        persistent_mem = PersistentMemory(
+            timestamp=timestamp,
+            description=description,
+            location=location,
+            agents_involved=agents_involved,
+            emotional_impact=emotional_impact,
+            memory_type=memory_type
+        )
+        self.persistent_memories.append(persistent_mem)
+
+        # Update location preference based on persistent memory
+        if location not in self.location_preferences:
+            self.location_preferences[location] = 0.0
+        self.location_preferences[location] += emotional_impact * 0.5
+
+        # Update agent affinities
+        for agent_id in agents_involved:
+            if agent_id not in self.agent_affinities:
+                self.agent_affinities[agent_id] = 0.0
+            self.agent_affinities[agent_id] += emotional_impact * 0.3
+
+        # Keep only the most significant memories (last 20)
+        if len(self.persistent_memories) > 20:
+            self.persistent_memories = sorted(
+                self.persistent_memories,
+                key=lambda m: abs(m.emotional_impact),
+                reverse=True
+            )[:20]
+              
+    def get_location_preference(self, location_id: str) -> float:
+        return self.location_preferences.get(location_id, 0.0)
+    
+    def get_agent_affinity(self, agent_id: int) -> float:
+        return self.agent_affinities.get(agent_id, 0.0)
+
     def __str__(self):
         return f"{self.name} ({self.personality.value}) - {self.mood.value} [E:{self.energy:.0f} S:{self.social:.0f}]"
     
@@ -197,8 +263,16 @@ class VirtualTown:
     def decide_action(self, agent: Agent) -> Action:
         nearby_agents = self.get_nearby_agents(agent)
 
+        # Store previous stats to detect large changes
+        prev_stats = {
+            'energy': agent.energy,
+            'social': agent.social,
+            'entertainment': agent.entertainment
+        }
+
         # Decision factors
         needs_social = agent.social < 40
+        needs_entertainment = agent.entertainment < 40
         low_energy = agent.energy < 30
         has_nearby_agents = len(nearby_agents) > 0
 
@@ -213,25 +287,62 @@ class VirtualTown:
 
         # Decision logic
         if low_energy:
-            return Action("move", destination="park", reason="resting")
+            # Got to park to rest by default. Consider preferences.
+            best_location = "park"
+            if agent.get_location_preference('park') < -20:
+                # Negative association with park, try church instead
+                best_location = "church"
+            return Action("move", destination=best_location, reason="resting", prev_stats=prev_stats)
         
+        elif needs_entertainment:
+            entertaining_locations = ['market', 'cafe', 'square']
+            # Weight by preferences
+            best_location = max(entertaining_locations,
+                                key=lambda loc: agent.get_location_preference(loc))
+            return Action("move", destination=best_location, reason="entertainment", prev_stats=prev_stats)
+
         elif needs_social and not has_nearby_agents:
             social_locations = ['cafe', 'square', 'market']
-            destination = random.choice(social_locations)
-            return Action("move", destination=destination, reason="seeking social interaction")
+            best_location = max(
+                social_locations,
+                key=lambda loc: agent.get_location_preference(loc)
+            )
+            return Action("move", destination=best_location, reason="seeking social interaction", prev_stats=prev_stats)
         
         elif has_nearby_agents and agent.social < 80 and random.random() < social_threshold:
-            target = random.choice(nearby_agents)
-            return Action("interact", target_id=target.id, reason="socializing")
+            if agent.agent_affinities:
+                nearby_with_affinity = [
+                    (a, agent.get_agent_affinity(a.id))
+                    for a in nearby_agents
+                ]
+                nearby_with_affinity.sort(key=lambda x: x[1], reverse=True)
+                target = nearby_with_affinity[0][0]
+            else:
+                target = random.choice(nearby_agents)
+            return Action("interact", target_id=target.id, reason="socializing", prev_stats=prev_stats)
         
         elif random.random() > 0.7:
-            destination = random.choice(list(self.locations.keys()))
-            return Action("move", destination=destination, reason="exploring")
+            all_locations = list(self.locations.keys())
+            if agent.location_preferences:
+                location_weights = [
+                    max(0.1, agent.get_location_preference(loc) + 10)
+                    for loc in all_locations
+                ]
+                destination = random.choices(all_locations, weights=location_weights[0])
+            else:
+                destination = random.choice(all_locations)
+            return Action("move", destination=destination, reason="exploring", prev_stats=prev_stats)
         
         else:
-            return Action("observe", reason="observing surroundings")
+            return Action("observe", reason="observing surroundings", prev_stats=prev_stats)
         
     def execute_action(self, agent: Agent, action: Action):
+        prev_stats = action.params.get('prev_stats', {
+            'energy': agent.energy,
+            'social': agent.social,
+            'entertainment': agent.entertainment
+        })
+
         if action.type == "move":
             destination_id = action.params['destination']
             if destination_id != agent.location_id:
@@ -243,6 +354,13 @@ class VirtualTown:
                 agent.y = location.y + random.uniform(-5, 5)
                 agent.energy -= 5
 
+                if location.type == LocationType.RECREATION:
+                    agent.entertainment += 8
+                elif location.type == LocationType.SOCIAL:
+                    agent.entertainment += 5
+                elif location.type == LocationType.QUIET:
+                    agent.entertainment += 3
+
                 agent.add_memory(self.time, f"Moved to {location.name}", destination_id)
 
                 self.log_event(f"{agent.name} moved to {location.name}")
@@ -252,18 +370,37 @@ class VirtualTown:
             if target_id in self.agents:
                 target = self.agents[target_id]
 
-                # Update stats for both agents
-                agent.social = min(100, agent.social + 10)
-                agent.energy -= 5
-                target.social = min(100, target.social + 8)
-
                 interaction_quality = random.uniform(3, 8) # Only positive interactions for now
+                is_exceptional = random.random() < 0.15
+
+                if is_exceptional:
+                    interaction_quality = random.uniform(15, 30)
+
+                # Update stats for both agents
+                social_gain = 10 + interaction_quality * 0.5
+                entertainment_gain = 5 + interaction_quality * 0.3
+                agent.social = min(100, agent.social + social_gain)
+                agent.entertainment = min(100, agent.entertainment + entertainment_gain)
+                agent.energy -= 5
+
+                target.social = min(100, target.social + social_gain * 0.8)
+                target.entertainment = min(100, target.entertainment + entertainment_gain * 0.8)
+
                 agent.update_relationship(target.id, target.name, interaction_quality)
                 target.update_relationship(agent.id, agent.name, interaction_quality)
                 
                 location_name = self.locations[agent.location_id].name
                 agent.add_memory(self.time, f"Talked with {target.name}", agent.location_id, [target_id])
                 target.add_memory(self.time, f"Talked with {agent.name}", target.location_id, [agent.id])
+
+                # Check for significant stat changes
+                if is_exceptional:
+                    description = f"Had an amazing conversation with {target.name} at {location_name}"
+                    agent.create_persistent_memory(
+                        self.time, description, agent.location_id, [target.id], interaction_quality * 0.8, "social"
+                    )
+                    target.create_persistent_memory(self.time, f"Had an amazing conversation with {agent.name} at {location_name}", agent.location_id, [agent.id], interaction_quality * 0.8, "social")
+                    self.log_event(f"✨ {agent.name} and {target.name} had an exceptional conversation at {location_name}!")
 
                 # Log interaction
                 self.interaction_log.append({
@@ -279,13 +416,48 @@ class VirtualTown:
             agent.energy = min(100, agent.energy + 5)
             agent.social = max(0, agent.social - 2)
 
-            location_name = self.locations[agent.location_id].name
+            location = self.locations[agent.location_id]
+            if location.type == LocationType.RECREATION:
+                agent.entertainment = min(100, agent.entertainment + 10)
+            elif location.type == LocationType.QUIET:
+                agent.entertainment = max(0, agent.entertainment - 5)
+            else:
+                agent.entertainment = min(100, agent.entertainment + 3)
+            
+            location_name = location.name
             agent.add_memory(self.time, f"Observed surroundings at {location_name}", agent.location_id)
 
             if random.random() > 0.8:
                 self.log_event(f"{agent.name} is observing the {location_name}")
+            
+            self._check_for_significant_changes(agent, prev_stats)
 
         agent.update_mood()
+    
+    def _check_for_significant_changes(self, agent: Agent, prev_stats: Dict[str, float]):
+        SIGNIFICANT_THRESHOLD = 20
+
+        stat_changes = {
+            'energy': agent.energy - prev_stats.get('energy', agent.energy),
+            'social': agent.social - prev_stats.get('social', agent.social),
+            'entertainment': agent.entertainment -prev_stats.get('entertainment', agent.entertainment)
+        }
+
+        for stat_name, change in stat_changes.items():
+            if abs(change) >= SIGNIFICANT_THRESHOLD:
+                location_name = self.locations[agent.location_id].name
+
+                if change > 0:
+                    description = f"Felt {stat_name} drastically improve at {location_name}"
+                    memory_type = stat_name
+                else:
+                    description = f"Felt {stat_name} drop significantly at {location_name}"
+                    memory_type = stat_name
+
+                agent.create_persistent_memory(
+                    self.time, description, agent.location_id, [], change, memory_type
+                )
+                self.log_event(f"💫 {agent.name} formed a lasting memory about {location_name}")
 
     def tick(self):
         # Advance the simulation by one turn
@@ -342,11 +514,32 @@ class VirtualTown:
         summary += f"Mood: {agent.mood.value}\n"
         summary += f"Energy: {agent.energy:.1f}/100\n"
         summary += f"Social: {agent.social:.1f}/100\n"
-
+        summary += f"Entertainment: {agent.entertainment:.1f}/100\n"
+        
         if agent.relationships:
             summary += f"\nRelationships: \n"
             for rel in agent.relationships.values():
                 summary += f"   - {rel}\n"
+
+        if agent.location_preferences:
+            summary += f"\nLocation Preferences:\n"
+            for loc_id, pref in sorted(agent.location_preferences.items(), key=lambda x: x[1], reverse=True):
+                loc_name = self.locations[loc_id].name
+                sentiment = "neutral"
+                if pref > 20:
+                    sentiment = "loves"
+                elif pref > 5:
+                    sentiment = "likes"
+                elif pref < -20:
+                    sentiment = "dislikes"
+                elif pref < -5:
+                    sentiment = "uncomfortable with"
+                summary += f"  - {loc_name}: {sentiment} ({pref:.1f})\n"
+
+        if agent.persistent_memories:
+            summary += f"\nFormative Memories ({len(agent.persistent_memories)}):\n"
+            for mem in agent.persistent_memories[-5:]:
+                summary += f"  - {mem}\n"
         
         recent_memories = agent.get_recent_memories(5)
         if recent_memories:
