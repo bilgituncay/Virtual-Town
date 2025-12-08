@@ -6,10 +6,12 @@ A simple agent-based simulation where NPCs interact in a small town environment.
 import random
 import time
 import json
+import pickle
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple
 from enum import Enum
+from pathlib import Path
 
 class LocationType(Enum):
     PUBLIC = "public"
@@ -1084,6 +1086,72 @@ class VirtualTown:
         
         return convs[index] if abs(index) <= len(convs) else None
 
+    def save_state(self, filename: str = "town_state.pkl"):
+        # Save the current state of the simulation to a file to be resumed later.
+        state = {
+            'time': self.time,
+            'locations': self.locations,
+            'agents': self.agents,
+            'interaction_log': self.interaction_log,
+            'conversations': self.conversations,
+            'event_log': self.event_log,
+            'use_llm': self.use_llm
+        }
+
+        save_path = Path(filename)
+        with open(save_path, 'wb') as f:
+            pickle.dump(state, f)
+
+        print(f"\n✓ Town state saved to {filename}")
+        print(f"    Time: {self.time}")
+        print(f"    Agents: {len(self.agents)}")
+        print(f"    Conversations: {len(self.conversations)}")
+        print(f"    Interactions: {len(self.interaction_log)}")
+
+        return save_path
+    
+    def load_state(self, filename: str = "town_state.pkl"):
+        # Load a previously saved simulation state from a file.
+        load_path = Path(filename)
+
+        if not load_path.exists():
+            print(f"✗ Save file not found: {filename}")
+            return False
+
+        with open(load_path, 'rb') as f:
+            state = pickle.load(f)
+
+        self.time = state['time']
+        self.locations = state['locations']
+        self.agents = state['agents']
+        self.interaction_log = state['interaction_log']
+        self.conversations = state['conversations']
+        self.event_log = state['event_log']
+        self.use_llm = state['use_llm']
+
+        print(f"\n✓ Town state loaded from {filename}")
+        print(f"    Time: {self.time}")
+        print(f"    Agents: {len(self.agents)}")
+        print(f"    Conversations: {len(self.conversations)}")
+        print(f"    Interactions: {len(self.interaction_log)}")
+
+        return True
+    
+    @staticmethod
+    def load_town(filename: str = "town_state.pkl") -> Optional['VirtualTown']:
+        # Create a new VirtualTown instance from a saved state.
+        load_path = Path(filename)
+
+        if not load_path.exists():
+            return None
+        
+        town = VirtualTown.__new__(VirtualTown)
+
+        if town.load_state(filename):
+            return town
+        
+        return None
+
     def print_conversation(self, conversation: Conversation):
         
         if not conversation:
@@ -1162,29 +1230,124 @@ def main():
     print("\nRunning in SIMPLE mode (set use_llm=True to enable LLM mode)")
     print("="*80)
     
-    # Create town with simple mode (LLM disabled by default)
-    town = VirtualTown(use_llm=False)
+    # Check for a saved state
+    save_file = Path("town_state.pkl")
+    town = None
+
+    if save_file.exists():
+        print("\n✓ Found saved town state!")
+        choice = input("Would you like to (C)ontinue or start (N)ew? [C/n]: ").strip().lower()
+
+        if choice != 'n':
+            town = VirtualTown.load_town("town_state.pkl")
+            if town:
+                print("\n" + "="*80)
+                print("CONTINUING SIMULATION")
+                print("="*80)
+    # Create new town if not loaded
+    if town is None:
+        print("\n" + "="*80)
+        print("STARTING NEW SIMULATION")
+        print("="*80)
+        town = VirtualTown(use_llm=False)
     
-    # Run simulation
-    town.run(steps=500, delay=0.2)
+    # Run simulation loop
+    while True:
+        print("\n" + "="*80)
+        print(f"Current time: {town.time}")
+        print("="*80)
+
+        # Get user choice for number of steps
+        try:
+            steps_input = input("\nHow many steps to run? (or 'q' to quit, 's' to show status): ").strip().lower()
+
+            if steps_input == 'q':
+                print("\nQuitting simulation...")
+                break
+            elif steps_input == 's':
+                town.print_status()
+                continue
+
+            steps = int(steps_input)
+            if steps <= 0:
+                print("Please enter a positive number")
+                continue
+
+        except ValueError:
+            print("Invalid input. Please enter a number, 's', or 'q'")
+            continue
+
+        # Run simulation
+        town.run(steps=steps, delay=0.3)
+
+        # Save state after running
+        town.save_state("town_state.pkl")
+
+        # Show summary
+        print("\n" + "="*80)
+        print("SIMULATION SUMMARY")
+        print("="*80)
+        print(f"Total time: {town.time}")
+        print(f"Total conversations: {len(town.conversations)}")
+        print(f"Total interactions: {len(town.interaction_log)}")
+        
+        # Ask if user wants to continue
+        choice = input("\nContinue simulation? (Y/n): ").strip().lower()
+        if choice == 'n':
+            break
     
-    # Show detailed info for agents
-    print(town.get_agent_summary(1))  # Alice
-    print(town.get_agent_summary(3))  # Carol
-    
-    # Show a sample conversation
+    # Final summary
     print("\n" + "="*80)
-    print("SAMPLE CONVERSATIONS:")
+    print("FINAL AGENT STATES")
     print("="*80)
     
-    if town.conversations:
-        # Show first conversation
-        town.print_conversation(town.conversations[0])
+    # Show all agents briefly
+    for agent in town.agents.values():
+        print(f"\n{agent.name} ({agent.personality.value}):")
+        print(f"  Location: {town.locations[agent.location_id].name}")
+        print(f"  Mood: {agent.mood.value} [E:{agent.energy:.0f} S:{agent.social:.0f} F:{agent.entertainment:.0f}]")
         
-        # Show a conversation between specific agents if it exists
-        alice_carol_conv = town.get_conversation(1, 3)
-        if alice_carol_conv:
-            town.print_conversation(alice_carol_conv)
+        if agent.relationships:
+            top_rel = max(agent.relationships.values(), key=lambda r: abs(r.value))
+            if abs(top_rel.value) > 10:
+                print(f"  Key relationship: {top_rel}")
+        
+        if agent.persistent_memories:
+            print(f"  Formative memories: {len(agent.persistent_memories)}")
+    
+    # Offer detailed view
+    print("\n" + "="*80)
+    choice = input("\nView detailed agent summary? Enter agent name or press Enter to skip: ").strip()
+    
+    if choice:
+        # Find agent by name (case insensitive)
+        agent = None
+        for a in town.agents.values():
+            if a.name.lower() == choice.lower():
+                agent = a
+                break
+        
+        if agent:
+            print(town.get_agent_summary(agent.id))
+        else:
+            print(f"Agent '{choice}' not found")
+    
+    # Offer conversation view
+    print("\n" + "="*80)
+    choice = input("\nView a conversation? Enter conversation number (1-{}) or press Enter to skip: ".format(
+        len(town.conversations))).strip()
+    
+    if choice and choice.isdigit():
+        idx = int(choice) - 1
+        if 0 <= idx < len(town.conversations):
+            town.print_conversation(town.conversations[idx])
+        else:
+            print("Invalid conversation number")
+    
+    print("\n" + "="*80)
+    print("Thank you for using Virtual Town Simulation!")
+    print("Your town state has been saved to town_state.pkl")
+    print("="*80)
 
 
 if __name__ == "__main__":
