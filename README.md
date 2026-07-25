@@ -31,10 +31,9 @@ To enable LLM mode, set `use_llm=True` when constructing `VirtualTown` and make 
 
 ## Why I built this
 
-I wanted to prototype a lightweight version of the "generative agents" idea, but centered on a question the original paper doesn't dwell on: two people can live through the *same* conversation and walk away with completely different read on it. Modeling agents as unreliable narrators of their own social lives — rather than agents with one shared ground truth — felt like the more interesting (and more game-relevant) problem to solve.
+I wanted to prototype a lightweight version of the "generative agents" idea, with the key difference being that two people can live through the *same* conversation and walk away with completely different read on it. Modeling agents as unreliable narrators of their own social lives — rather than agents with one shared ground truth — would allow for emergent relationships without set consequences to form.
 
 ## Possible extensions
 
 - A minimal 2D visualization of agents moving between locations
-- Persisting relationship/memory data as JSON instead of pickle, for easier inspection and cross-language tooling
 - Multi-agent group conversations instead of strictly pairwise
